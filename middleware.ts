@@ -1,14 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-import {
-  getDefaultPathForRole,
-  isProtectedRoute,
-  isRoleAllowedForPath,
-  normalizeNextPath,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
-} from "@/lib/auth/session";
+import { isProtectedRoute, normalizeNextPath, SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth/session";
 
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -16,11 +9,7 @@ export async function middleware(request: NextRequest) {
   const session = await verifySessionToken(token);
 
   if (pathname === "/signin") {
-    if (!session) {
-      return NextResponse.next();
-    }
-
-    return NextResponse.redirect(new URL(getDefaultPathForRole(session.role), request.url));
+    return NextResponse.next();
   }
 
   if (!isProtectedRoute(pathname)) {
@@ -36,10 +25,6 @@ export async function middleware(request: NextRequest) {
     }
 
     return NextResponse.redirect(signInUrl);
-  }
-
-  if (!isRoleAllowedForPath(session.role, pathname)) {
-    return NextResponse.redirect(new URL(getDefaultPathForRole(session.role), request.url));
   }
 
   return NextResponse.next();

@@ -2,13 +2,24 @@
 
 import { redirect } from "next/navigation";
 
-import { authenticateWithPassword, clearViewerSession, createViewerSession, getSafeDestination } from "@/lib/auth/server";
+import {
+  authenticateWithPassword,
+  createViewerSession,
+  getSafeDestination,
+  revokeViewerSession,
+  type AuthFailureReason,
+} from "@/lib/auth/server";
+import { normalizeNextPath } from "@/lib/auth/session";
 
-function buildSignInFailureUrl(error: "missing" | "invalid", nextPath: string | null) {
+function buildSignInFailureUrl(
+  error: "missing" | AuthFailureReason,
+  nextPath: string | null,
+) {
   const params = new URLSearchParams({ error });
+  const safeNext = normalizeNextPath(nextPath);
 
-  if (nextPath) {
-    params.set("next", nextPath);
+  if (safeNext) {
+    params.set("next", safeNext);
   }
 
   return `/signin?${params.toString()}`;
@@ -19,25 +30,26 @@ export async function signInAction(formData: FormData) {
   const password = String(formData.get("password") ?? "");
   const nextPath = String(formData.get("next") ?? "").trim() || null;
 
-  if (!email || !password) {
+  if (!email || !password || email.length > 254 || password.length > 200) {
     redirect(buildSignInFailureUrl("missing", nextPath));
   }
 
-  const user = await authenticateWithPassword(email, password);
+  const result = await authenticateWithPassword(email, password);
 
-  if (!user) {
-    redirect(buildSignInFailureUrl("invalid", nextPath));
+  if (!result.ok) {
+    redirect(buildSignInFailureUrl(result.reason, nextPath));
   }
 
-  await createViewerSession(user);
+  await createViewerSession(result.user);
 
   redirect(
     getSafeDestination(
       {
-        sub: user.id,
-        email: user.email,
-        displayName: user.displayName,
-        role: user.primaryRole,
+        sub: result.user.id,
+        email: result.user.email,
+        displayName: result.user.displayName,
+        role: result.user.primaryRole,
+        tokenVersion: result.user.tokenVersion,
       },
       nextPath,
     ),
@@ -45,6 +57,6 @@ export async function signInAction(formData: FormData) {
 }
 
 export async function signOutAction() {
-  await clearViewerSession();
+  await revokeViewerSession();
   redirect("/signin");
 }

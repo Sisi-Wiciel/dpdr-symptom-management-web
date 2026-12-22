@@ -6,24 +6,25 @@ COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
 WEB_SERVICE="${WEB_SERVICE:-web}"
 DB_SERVICE="${DB_SERVICE:-db}"
-BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-npm run db:push && npm run db:seed}"
+BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-./node_modules/.bin/prisma migrate deploy}"
 
 usage() {
 	cat <<'EOF'
-Usage: infra/deploy/release.sh [deploy|build|bootstrap|up|down|ps|logs]
+Usage: infra/deploy/release.sh [deploy|build|bootstrap|seed-demo|up|down|ps|logs]
 
 Environment overrides:
-	COMPOSE_FILE       Compose file path relative to repo root (default: docker-compose.prod.yml)
-	ENV_FILE           Env file path relative to repo root (default: .env)
-	WEB_SERVICE        Web service name in the compose file (default: web)
-	DB_SERVICE         Database service name in the compose file (default: db)
-	BOOTSTRAP_COMMAND  Bootstrap command run inside the web image
+	COMPOSE_FILE          Compose file path relative to repo root (default: docker-compose.prod.yml)
+	ENV_FILE              Env file path relative to repo root (default: .env)
+	WEB_SERVICE           Web service name in the compose file (default: web)
+	DB_SERVICE            Database service name in the compose file (default: db)
+	BOOTSTRAP_COMMAND     Bootstrap command run inside the web image (default: prisma migrate deploy)
+	ALLOW_DESTRUCTIVE_SEED Set to "true" ONLY when intentionally wiping & seeding a non-production DB
 
 Examples:
-	./infra/deploy/release.sh
 	cp .env.production.example .env
 	./infra/deploy/release.sh deploy
 	./infra/deploy/release.sh logs
+	ALLOW_DESTRUCTIVE_SEED=true ./infra/deploy/release.sh seed-demo
 EOF
 }
 
@@ -89,6 +90,16 @@ deploy() {
 	compose ps
 }
 
+seed_demo() {
+	if [[ "${ALLOW_DESTRUCTIVE_SEED:-false}" != "true" ]]; then
+		echo "Refusing to run destructive demo seed. Set ALLOW_DESTRUCTIVE_SEED=true explicitly." >&2
+		exit 1
+	fi
+
+	wait_for_service "$DB_SERVICE"
+	compose run --rm --no-deps -e ALLOW_DESTRUCTIVE_SEED=true "$WEB_SERVICE" sh -lc "npm run db:seed"
+}
+
 logs() {
 	compose logs --tail=120 "$WEB_SERVICE" "$DB_SERVICE"
 }
@@ -122,6 +133,9 @@ main() {
 		bootstrap)
 			wait_for_service "$DB_SERVICE"
 			compose run --rm --no-deps "$WEB_SERVICE" sh -lc "$BOOTSTRAP_COMMAND"
+			;;
+		seed-demo)
+			seed_demo
 			;;
 		up)
 			compose up -d "$DB_SERVICE" "$WEB_SERVICE"

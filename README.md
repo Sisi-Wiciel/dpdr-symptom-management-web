@@ -9,24 +9,30 @@ The repository now includes the production compose file and release workflow tha
 ### Server info
 
 - **Domain**: `cds.depersonalization.top`
-- **Server**: `82.156.45.146` (SSH: `root@82.156.45.146`)
-- **Project path**: `/root/dpdr-symptom-management-web`
+- **Server**: `<DEPLOY_HOST>` (use a dedicated non-root SSH deploy user with Docker group access only)
+- **Project path**: `<DEPLOY_PATH>` (e.g. `/opt/dpdr-symptom-management-web`)
 
 ### Files
 
 - `docker-compose.prod.yml`: production stack with PostgreSQL and the app bound to `127.0.0.1:${WEB_PORT:-3001}`
 - `.env.production.example`: server-side environment template
 - `infra/deploy/release.sh`: reusable release entrypoint that auto-detects `docker compose` or `docker-compose`
-- `infra/nginx/cds.depersonalization.top.conf`: Nginx reverse-proxy config with SSL
+- `infra/nginx/cds.depersonalization.top.conf`: Nginx reverse-proxy config with SSL, security headers, and rate-limit guidance
 - `.github/workflows/deploy.yml`: GitHub Actions auto-deploy on push to main
 
 ### Deploy flow
 
-1. Copy `.env.production.example` to `.env` on the server and replace secrets.
-2. Run `./infra/deploy/release.sh deploy`.
+1. Copy `.env.production.example` to `.env` on the server and replace all secrets (`AUTH_SECRET` must be >= 32 random chars, e.g. `openssl rand -base64 48`). Keep `SHOW_DEMO_ACCOUNTS="false"` in production.
+2. Run `./infra/deploy/release.sh deploy` (builds `web`, waits for Postgres, executes `prisma migrate deploy`, starts `web`).
 3. Reverse-proxy `127.0.0.1:${WEB_PORT:-3001}` from Nginx and issue the TLS certificate.
+4. Production deploy **never** runs `db:seed`. To intentionally wipe and seed a non-production database, run `ALLOW_DESTRUCTIVE_SEED=true ./infra/deploy/release.sh seed-demo`.
 
-The release script intentionally builds only the `web` image first, then runs `npm run db:push && npm run db:seed` inside that built image before starting the long-running web container. This avoids the `esbuild ETXTBSY` failure we hit on the production server when `web` and `bootstrap` were built in parallel.
+### Automated database backup (recommended cron)
+
+```bash
+# Run daily at 03:00 on the host (keep encrypted offsite copies as well)
+0 3 * * * docker compose -f <DEPLOY_PATH>/docker-compose.prod.yml --env-file <DEPLOY_PATH>/.env exec -T db pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" | gzip > /var/backups/dpdr/dpdr_$(date +\%F).sql.gz
+```
 
 ### GitHub Actions auto-deploy
 
@@ -34,14 +40,15 @@ On every push to `main`, GitHub Actions deploys via SSH. Required repository sec
 
 | Secret | Value |
 |--------|-------|
-| `DEPLOY_HOST` | `82.156.45.146` |
-| `DEPLOY_USER` | `root` |
+| `DEPLOY_HOST` | `<DEPLOY_HOST>` |
+| `DEPLOY_USER` | Dedicated non-root deploy user (e.g. `deployer`) |
 | `DEPLOY_SSH_KEY` | SSH private key |
-| `DEPLOY_PATH` | `/root/dpdr-symptom-management-web` |
+| `DEPLOY_PATH` | `<DEPLOY_PATH>` |
 
 ### Common commands
 
 - `./infra/deploy/release.sh deploy`
+- `./infra/deploy/release.sh bootstrap` (runs `prisma migrate deploy`)
 - `./infra/deploy/release.sh ps`
 - `./infra/deploy/release.sh logs`
 - `./infra/deploy/release.sh down`

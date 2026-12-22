@@ -11,3 +11,12 @@ coverage
 dist
 build
 .spec-workflow
+.claude
+.playwright-mcp
+.serena
+.venv
+CDSS在线评测
+CDSS在线评测.zip
+tests
+README.md
+CLAUDE.md

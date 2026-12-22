@@ -28,8 +28,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/dpdr_symptom_management?schema=public}
       AUTH_SECRET: ${AUTH_SECRET:-development-auth-secret}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-demo12345}
+      SHOW_DEMO_ACCOUNTS: ${SHOW_DEMO_ACCOUNTS:-true}
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-CDS DPDR}
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://cds.depersonalization.top}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       HOSTNAME: 0.0.0.0
       PORT: 3000
     ports:
@@ -47,11 +48,12 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/dpdr_symptom_management?schema=public}
       AUTH_SECRET: ${AUTH_SECRET:-development-auth-secret}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-demo12345}
+      SHOW_DEMO_ACCOUNTS: ${SHOW_DEMO_ACCOUNTS:-true}
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-CDS DPDR}
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-https://cds.depersonalization.top}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       HOSTNAME: 0.0.0.0
       PORT: 3000
-    command: sh -lc "npm run db:push && npm run db:seed"
+    command: sh -lc "./node_modules/.bin/prisma migrate deploy"
 
 volumes:
   postgres-data:
