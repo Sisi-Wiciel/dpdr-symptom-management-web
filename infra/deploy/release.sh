@@ -6,7 +6,7 @@ COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
 WEB_SERVICE="${WEB_SERVICE:-web}"
 DB_SERVICE="${DB_SERVICE:-db}"
-BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-./node_modules/.bin/prisma migrate deploy}"
+BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-node ./node_modules/prisma/build/index.js migrate deploy}"
 
 usage() {
 	cat <<'EOF'
@@ -97,7 +97,26 @@ seed_demo() {
 	fi
 
 	wait_for_service "$DB_SERVICE"
-	compose run --rm --no-deps -e ALLOW_DESTRUCTIVE_SEED=true "$WEB_SERVICE" sh -lc "npm run db:seed"
+
+	local project_name
+	project_name="$(grep -E '^COMPOSE_PROJECT_NAME=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
+	project_name="${project_name:-cds-dpdr}"
+	local seed_image="${project_name}-seed"
+	local network_name="${project_name}_default"
+
+	local db_url
+	local seed_password
+	db_url="$(grep -E '^DATABASE_URL=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+	seed_password="$(grep -E '^SEED_DEMO_PASSWORD=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
+
+	docker build --target builder -t "$seed_image" "$ROOT_DIR"
+	docker run --rm --network "$network_name" \
+		-e DATABASE_URL="$db_url" \
+		-e SEED_DEMO_PASSWORD="$seed_password" \
+		-e ALLOW_DESTRUCTIVE_SEED=true \
+		-e NODE_ENV=production \
+		"$seed_image" sh -lc "npm run db:seed"
+	docker image rm "$seed_image" >/dev/null 2>&1 || true
 }
 
 logs() {
