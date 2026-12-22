@@ -22,6 +22,20 @@ enum MembershipRole {
   OWNER
 }
 
+enum EnrollmentStatus {
+  SCREENING
+  ACTIVE
+  COMPLETED
+  WITHDRAWN
+}
+
+enum PatientFeedbackMode {
+  BLIND_HIDDEN
+  COMPLETION_ONLY
+  TREND_7D
+  TREND_30D
+}
+
 enum DataScope {
   SHARED
   PROJECT_PRIVATE
@@ -49,137 +63,198 @@ enum TreatmentConfirmationStatus {
   CORRECTED
 }
 
+enum TreatmentModality {
+  MEDICATION
+  PHYSICAL_THERAPY
+  PSYCHOTHERAPY
+  SELF_COPING
+}
+
+enum AdverseEventSeverity {
+  NONE
+  MILD
+  MODERATE
+  SEVERE
+  SAE
+}
+
+enum SafetyAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
 model User {
-  id               String             @id @default(cuid())
-  email            String             @unique
-  passwordHash     String?
-  displayName      String
-  primaryRole      UserRole
-  locale           String             @default("zh-CN")
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
-  memberships      ProjectMembership[]
-  scaleResponses   ScaleResponse[]    @relation("PatientScaleResponses")
-  treatmentRecords TreatmentRecord[]  @relation("PatientTreatmentRecords")
-  reviewedTreatments TreatmentRecord[] @relation("ConfirmedTreatmentRecords")
-  auditEvents      AuditEvent[]       @relation("AuditActor")
+  id                  String              @id @default(cuid())
+  email               String              @unique
+  passwordHash        String?
+  displayName         String
+  primaryRole         UserRole
+  locale              String              @default("zh-CN")
+  isActive            Boolean             @default(true)
+  tokenVersion        Int                 @default(0)
+  failedLoginAttempts Int                 @default(0)
+  lockedUntil         DateTime?
+  lastLoginAt         DateTime?
+  archivedAt          DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  memberships         ProjectMembership[]
+  scaleResponses      ScaleResponse[]     @relation("PatientScaleResponses")
+  treatmentRecords    TreatmentRecord[]   @relation("PatientTreatmentRecords")
+  reviewedTreatments  TreatmentRecord[]   @relation("ConfirmedTreatmentRecords")
+  auditEvents         AuditEvent[]        @relation("AuditActor")
+  consentRecords      ConsentRecord[]
+  safetyAlerts        SafetyAlert[]       @relation("PatientSafetyAlerts")
+  resolvedAlerts      SafetyAlert[]       @relation("ResolvedSafetyAlerts")
 }
 
 model Project {
-  id           String              @id @default(cuid())
-  slug         String              @unique
-  title        String
-  description  String?
-  createdAt    DateTime            @default(now())
-  updatedAt    DateTime            @updatedAt
-  memberships  ProjectMembership[]
-  instruments  Instrument[]
-  scaleEntries ScaleResponse[]
-  treatments   TreatmentRecord[]
+  id                      String              @id @default(cuid())
+  slug                    String              @unique
+  title                   String
+  description             String?
+  feedbackMode            PatientFeedbackMode @default(TREND_7D)
+  allowBackfillDays       Int                 @default(7)
+  allowSingleFormalPerDay Boolean             @default(true)
+  consentVersion          String              @default("v1.0")
+  consentTitle            String              @default("临床研究知情同意书与敏感个人信息单独同意")
+  consentBody             String?
+  visitSchedule           Json?
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
+  memberships             ProjectMembership[]
+  instruments             Instrument[]
+  scaleEntries            ScaleResponse[]
+  treatments              TreatmentRecord[]
+  consentRecords          ConsentRecord[]
+  safetyAlerts            SafetyAlert[]
 }
 
 model ProjectMembership {
-  id          String         @id @default(cuid())
-  userId      String
-  projectId   String
-  role        MembershipRole
-  canProxyAdd Boolean        @default(false)
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
-  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id               String           @id @default(cuid())
+  userId           String
+  projectId        String
+  role             MembershipRole
+  canProxyAdd      Boolean          @default(false)
+  subjectCode      String?
+  enrollmentStatus EnrollmentStatus @default(ACTIVE)
+  enrolledAt       DateTime         @default(now())
+  withdrawnAt      DateTime?
+  withdrawalReason String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([userId, projectId, role])
+  @@unique([projectId, subjectCode])
   @@index([projectId, role])
+  @@index([userId, role, createdAt])
 }
 
 model Instrument {
-  id           String              @id @default(cuid())
-  code         String              @unique
-  title        String
-  description  String?
-  defaultScope DataScope           @default(PROJECT_PRIVATE)
-  kind         ScaleKind
+  id             String                   @id @default(cuid())
+  code           String                   @unique
+  title          String
+  description    String?
+  defaultScope   DataScope                @default(PROJECT_PRIVATE)
+  kind           ScaleKind
   administration InstrumentAdministration @default(SELF)
-  projectId    String?
-  createdAt    DateTime            @default(now())
-  updatedAt    DateTime            @updatedAt
-  project      Project?            @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  versions     InstrumentVersion[]
+  projectId      String?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  project        Project?                 @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  versions       InstrumentVersion[]
 
   @@index([administration, kind])
+  @@index([projectId, administration, code])
 }
 
 model InstrumentVersion {
-  id            String          @id @default(cuid())
-  instrumentId  String
-  versionLabel  String
-  schema        Json
-  isActive      Boolean         @default(false)
-  publishedAt   DateTime?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  instrument    Instrument      @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
-  scaleEntries  ScaleResponse[]
+  id           String          @id @default(cuid())
+  instrumentId String
+  versionLabel String
+  schema       Json
+  isActive     Boolean         @default(false)
+  publishedAt  DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  instrument   Instrument      @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+  scaleEntries ScaleResponse[]
 
   @@unique([instrumentId, versionLabel])
+  @@index([instrumentId, isActive, publishedAt])
 }
 
 model ScaleResponse {
-  id                    String                @id @default(cuid())
-  patientId             String
-  projectId             String?
-  instrumentVersionId   String
-  entryDate             DateTime
-  status                ResponseStatus        @default(FORMAL)
-  isBackfilled          Boolean               @default(false)
-  reusesPreviousAnswers Boolean               @default(false)
-  totalScore            Float?
-  createdAt             DateTime              @default(now())
-  updatedAt             DateTime              @updatedAt
-  patient               User                  @relation("PatientScaleResponses", fields: [patientId], references: [id], onDelete: Cascade)
-  project               Project?              @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  instrumentVersion     InstrumentVersion     @relation(fields: [instrumentVersionId], references: [id], onDelete: Restrict)
-  revisions             ScaleResponseRevision[]
+  id                     String                  @id @default(cuid())
+  patientId              String
+  projectId              String?
+  instrumentVersionId    String
+  entryDate              DateTime
+  status                 ResponseStatus          @default(FORMAL)
+  isBackfilled           Boolean                 @default(false)
+  reusesPreviousAnswers  Boolean                 @default(false)
+  totalScore             Float?
+  subscaleScores         Json?
+  triggerTags            Json?
+  visitCode              String?
+  episodeDurationMinutes Int?
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  patient                User                    @relation("PatientScaleResponses", fields: [patientId], references: [id], onDelete: Restrict)
+  project                Project?                @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  instrumentVersion      InstrumentVersion       @relation(fields: [instrumentVersionId], references: [id], onDelete: Restrict)
+  revisions              ScaleResponseRevision[]
 
   @@index([patientId, entryDate])
   @@index([projectId, entryDate])
+  @@index([projectId, patientId, entryDate])
+  @@index([instrumentVersionId, patientId, entryDate])
 }
 
 model ScaleResponseRevision {
-  id            String        @id @default(cuid())
-  responseId    String
-  versionNumber Int
-  answers       Json
-  totalScore    Float?
-  editorId      String?
-  createdAt     DateTime      @default(now())
-  response      ScaleResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  responseId     String
+  versionNumber  Int
+  answers        Json
+  totalScore     Float?
+  subscaleScores Json?
+  changeReason   String?
+  editorId       String?
+  createdAt      DateTime      @default(now())
+  response       ScaleResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
 
   @@unique([responseId, versionNumber])
 }
 
 model TreatmentRecord {
-  id                 String                        @id @default(cuid())
-  patientId          String
-  projectId          String?
-  medicationName     String
-  singleDose         String
-  instructions       String
-  adverseEffects     Json
-  notes              String?
-  confirmationStatus TreatmentConfirmationStatus  @default(PENDING)
-  confirmedById      String?
-  confirmedAt        DateTime?
-  createdAt          DateTime                      @default(now())
-  updatedAt          DateTime                      @updatedAt
-  patient            User                          @relation("PatientTreatmentRecords", fields: [patientId], references: [id], onDelete: Cascade)
-  project            Project?                      @relation(fields: [projectId], references: [id], onDelete: SetNull)
-  confirmedBy        User?                         @relation("ConfirmedTreatmentRecords", fields: [confirmedById], references: [id], onDelete: SetNull)
-  revisions          TreatmentRevision[]
+  id                       String                      @id @default(cuid())
+  patientId                String
+  projectId                String?
+  modality                 TreatmentModality           @default(MEDICATION)
+  medicationName           String
+  singleDose               String
+  instructions             String
+  adverseEffects           Json
+  adverseEventSeverity     AdverseEventSeverity        @default(NONE)
+  isCurrent                Boolean                     @default(true)
+  lastConfirmedUnchangedAt DateTime?
+  notes                    String?
+  confirmationStatus       TreatmentConfirmationStatus @default(PENDING)
+  confirmedById            String?
+  confirmedAt              DateTime?
+  createdAt                DateTime                    @default(now())
+  updatedAt                DateTime                    @updatedAt
+  patient                  User                        @relation("PatientTreatmentRecords", fields: [patientId], references: [id], onDelete: Restrict)
+  project                  Project?                    @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  confirmedBy              User?                       @relation("ConfirmedTreatmentRecords", fields: [confirmedById], references: [id], onDelete: SetNull)
+  revisions                TreatmentRevision[]
 
   @@index([patientId, updatedAt])
   @@index([projectId, confirmationStatus, updatedAt])
+  @@index([projectId, patientId, updatedAt])
 }
 
 model TreatmentRevision {
@@ -187,11 +262,51 @@ model TreatmentRevision {
   recordId     String
   version      Int
   payload      Json
+  changeReason String?
   editorId     String?
   createdAt    DateTime        @default(now())
   record       TreatmentRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
 
   @@unique([recordId, version])
+}
+
+model ConsentRecord {
+  id                  String    @id @default(cuid())
+  userId              String
+  projectId           String
+  consentVersion      String
+  agreedSensitiveData Boolean   @default(true)
+  signedAt            DateTime  @default(now())
+  revokedAt           DateTime?
+  ipAddress           String?
+  userAgent           String?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  project             Project   @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, projectId, consentVersion])
+  @@index([projectId, signedAt])
+}
+
+model SafetyAlert {
+  id             String            @id @default(cuid())
+  patientId      String
+  projectId      String
+  sourceType     String
+  sourceId       String
+  triggerRule    String
+  severity       String
+  summary        String
+  status         SafetyAlertStatus @default(OPEN)
+  resolvedById   String?
+  resolvedAt     DateTime?
+  resolutionNote String?
+  createdAt      DateTime          @default(now())
+  patient        User              @relation("PatientSafetyAlerts", fields: [patientId], references: [id], onDelete: Restrict)
+  project        Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  resolvedBy     User?             @relation("ResolvedSafetyAlerts", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([projectId, status, createdAt])
+  @@index([patientId, createdAt])
 }
 
 model AuditEvent {
@@ -203,6 +318,9 @@ model AuditEvent {
   entityId   String
   before     Json?
   after      Json?
+  reason     String?
+  ipAddress  String?
+  userAgent  String?
   createdAt  DateTime  @default(now())
   actor      User?     @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
 
