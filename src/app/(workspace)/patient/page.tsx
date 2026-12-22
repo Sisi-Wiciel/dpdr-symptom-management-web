@@ -1,17 +1,30 @@
-import { TreatmentConfirmationStatus, UserRole } from "@prisma/client";
+import {
+  PatientFeedbackMode,
+  TreatmentConfirmationStatus,
+  TreatmentModality,
+  UserRole,
+} from "@prisma/client";
 
+import { EConsentGate } from "@/components/econsent-gate";
 import { PatientDailyInstrumentForm } from "@/components/patient-daily-instrument-form";
+import { PatientScaleForm } from "@/components/patient-scale-form";
+import { PatientTreatmentForm } from "@/components/patient-treatment-form";
 import { Sparkline } from "@/components/sparkline";
+import { StatusBanner } from "@/components/status-banner";
 import { WorkspaceShell } from "@/components/workspace-shell";
-import { submitTreatmentRecordAction } from "@/app/(workspace)/patient/actions";
 import { requireViewerSession } from "@/lib/auth/server";
 import { getRoleLabel } from "@/lib/auth/session";
 import { getPatientWorkspaceData } from "@/lib/dashboard-data";
-import { dailyInstrumentDefinition } from "@/lib/instrument-catalog";
-import { workspaceNavItems } from "@/lib/workspace-nav";
+import { getShanghaiDateString, parseShanghaiDate } from "@/lib/date-utils";
+import {
+  dailyInstrumentDefinition,
+  getInstrumentDefinitionByCode,
+} from "@/lib/instrument-catalog";
+import { getNavItemsForRole } from "@/lib/workspace-nav";
 
 function formatShortDate(value: Date) {
   return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
     month: "2-digit",
     day: "2-digit",
   }).format(value);
@@ -19,6 +32,7 @@ function formatShortDate(value: Date) {
 
 function formatRecordDate(value: Date) {
   return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -31,222 +45,330 @@ function getTreatmentStatusText(status: TreatmentConfirmationStatus) {
       return "医生已确认";
     case TreatmentConfirmationStatus.CORRECTED:
       return "医生已更正";
-    case TreatmentConfirmationStatus.PENDING:
     default:
       return "待医生审核";
   }
 }
 
-export default async function PatientPage() {
+function getModalityLabel(modality: TreatmentModality) {
+  switch (modality) {
+    case TreatmentModality.PHYSICAL_THERAPY:
+      return "物理治疗";
+    case TreatmentModality.PSYCHOTHERAPY:
+      return "心理治疗";
+    case TreatmentModality.SELF_COPING:
+      return "自我应对";
+    default:
+      return "药物治疗";
+  }
+}
+
+function resolveBanner(submitted?: string, error?: string, scale?: string) {
+  if (submitted === "consent-signed") {
+    return { tone: "success" as const, title: "电子知情同意已签署", message: "您现在可以开始每日打卡与阶段量表评估。" };
+  }
+  if (submitted === "daily-response") {
+    return { tone: "success" as const, title: "今日 CDS-S 已保存", message: "记录已写入版本化历史与审计日志。" };
+  }
+  if (submitted === "daily-downgraded") {
+    return { tone: "success" as const, title: "记录已保存为补充记录", message: "该日期已存在正式记录，按课题规则已自动归为补充记录。" };
+  }
+  if (submitted === "scale") {
+    return { tone: "success" as const, title: `${scale ?? "量表"} 提交成功`, message: "总分与因子分已自动计算并归档。" };
+  }
+  if (submitted === "treatment-record") {
+    return { tone: "success" as const, title: "治疗记录已提交", message: "已进入医生审核队列，确认后将在此同步状态。" };
+  }
+  if (submitted === "treatment-sae") {
+    return { tone: "crisis" as const, title: "已上报严重不良事件 (SAE)", message: "系统已置顶提醒课题医生，如症状急重请立即线下就医。" };
+  }
+
+  const errorMap: Record<string, string> = {
+    "consent-required": "请先阅读并签署当前课题的电子知情同意书与敏感信息单独同意。",
+    forbidden: "无权访问该课题或操作无效，请刷新页面后重试。",
+    "future-date": "记录日期不能晚于今日（北京时间）。",
+    "backfill-window-exceeded": "所选日期超出本课题允许的补录时间窗。",
+    "invalid-date": "日期格式无效，请重新选择。",
+    "invalid-score": "部分题目未作答或数值超出量表范围，请检查后重新提交。",
+    "invalid-input": "提交内容格式不正确或超出长度限制。",
+    "instrument-missing": "当前课题尚未激活该量表版本。",
+    "instrument-stale": "量表版本已更新，请刷新页面后重新填写。",
+    "treatment-invalid": "请完整填写药物/干预名称、剂量与用法，并注意字数上限。",
+  };
+
+  if (error && errorMap[error]) {
+    return { tone: "error" as const, title: "提交未完成", message: errorMap[error] };
+  }
+  return null;
+}
+
+type PatientPageProps = {
+  searchParams?: Promise<{
+    project?: string;
+    submitted?: string;
+    error?: string;
+    scale?: string;
+    crisis?: string;
+  }>;
+};
+
+export default async function PatientPage({ searchParams }: PatientPageProps) {
   const session = await requireViewerSession([UserRole.PATIENT], "/patient");
-  const data = await getPatientWorkspaceData(session.sub);
+  const resolved = searchParams ? await searchParams : {};
+  const data = await getPatientWorkspaceData(session.sub, resolved.project);
+
+  const todayYmd = getShanghaiDateString();
+  const backfillDays = data.activeProject?.allowBackfillDays ?? 7;
+  const todayDate = parseShanghaiDate(todayYmd) ?? new Date();
+  const minDate = new Date(todayDate.getTime() - backfillDays * 24 * 60 * 60 * 1000);
+  const minEntryDate = getShanghaiDateString(minDate);
+
+  const feedbackMode = data.activeProject?.feedbackMode ?? PatientFeedbackMode.TREND_7D;
+  const hideScores =
+    feedbackMode === PatientFeedbackMode.BLIND_HIDDEN ||
+    feedbackMode === PatientFeedbackMode.COMPLETION_ONLY;
+  const banner = resolveBanner(resolved.submitted, resolved.error, resolved.scale);
 
   return (
     <WorkspaceShell
       badge="Patient workspace"
       title="患者端"
-      description="这里现在直接从 Prisma 读取 daily CDS-S、治疗记录和历史轨迹，不再依赖 mock 数据。"
+      description="支持电子知情同意、每日 CDS-S（防误触/诱因记录）、国际标准阶段量表与治疗记录审核。"
       activeHref="/patient"
-      navItems={workspaceNavItems.map((item) => ({ ...item }))}
+      navItems={getNavItemsForRole(session.role)}
+      projects={data.projects}
+      activeProjectId={data.activeProject?.id ?? null}
       viewer={{
         displayName: session.displayName,
         email: session.email,
         roleLabel: getRoleLabel(session.role),
       }}
     >
-      <section className="surface-card rounded-[32px] p-8 md:p-10">
-        <div className="flex flex-col gap-8 md:flex-row md:items-end md:justify-between">
-          <div className="space-y-4">
-            <span className="eyebrow">Today</span>
-            <div>
-              <h2 className="display-heading text-4xl font-semibold text-[var(--ink)] md:text-5xl">
-                {data.latestResponse ? `最近一次 CDS-S 已提交于 ${formatShortDate(data.latestResponse.entryDate)}` : "今日 CDS-S 尚未提交"}
-              </h2>
-              <p className="mt-4 max-w-2xl text-base leading-7 text-[var(--muted)]">
-                {data.project
-                  ? `当前项目：${data.project.title}。患者本页支持 daily CDS-S 录入、上一份答案复用，以及治疗记录提交后进入医生审核。`
-                  : "当前账号还没有可用的研究项目归属，请先在研究端分配项目。"}
-              </p>
-            </div>
-          </div>
-          <div className="rounded-[28px] border border-[var(--line)] bg-white/70 px-6 py-5 text-right">
-            <p className="text-sm uppercase tracking-[0.18em] text-[var(--muted)]">latest average score</p>
-            <p className="display-heading mt-2 text-5xl font-semibold text-[var(--ink)]">{data.latestResponse?.totalScore?.toFixed(1) ?? "--"}</p>
-            <p className="mt-2 text-sm text-[var(--muted)]">{data.latestResponse?.meta ?? "等待首次提交"}</p>
-          </div>
-        </div>
-      </section>
+      {resolved.crisis === "1" ? (
+        <StatusBanner
+          tone="crisis"
+          title="关怀提示与 24 小时危机援助资源"
+          message="系统关注到您刚提交的内容可能包含较高的情绪痛苦或安全风险，已第一时间提醒课题医生。若您此刻感到难以承受或存在自伤念头，请立即联系信任的家人朋友、前往最近医院急诊，或拨打全国心理援助热线 12356 / 北京心理危机研究与干预中心 010-82951332（24小时）。"
+        />
+      ) : null}
 
-      {data.project && data.dailyInstrumentVersionId ? (
-        <PatientDailyInstrumentForm
-          instrument={dailyInstrumentDefinition}
-          projectId={data.project.id}
-          instrumentVersionId={data.dailyInstrumentVersionId}
-          previousAnswers={data.previousAnswers}
-          entryDateDefault={new Date().toISOString().slice(0, 10)}
+      {banner ? <StatusBanner tone={banner.tone} title={banner.title} message={banner.message} /> : null}
+
+      {!data.activeProject ? (
+        <section className="surface-card rounded-[32px] p-8">
+          <h2 className="text-2xl font-semibold text-[var(--ink)]">尚未分配研究课题</h2>
+          <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
+            请联系研究助理将您的账号加入对应课题并生成受试者编码。
+          </p>
+        </section>
+      ) : !data.hasSignedConsent ? (
+        <EConsentGate
+          projectId={data.activeProject.id}
+          projectTitle={data.activeProject.title}
+          consentVersion={data.activeProject.consentVersion}
+          consentTitle={data.activeProject.consentTitle}
+          consentBody={data.activeProject.consentBody ?? ""}
         />
       ) : (
-        <section className="surface-card rounded-[32px] p-8">
-          <h3 className="text-2xl font-semibold text-[var(--ink)]">量表尚未就绪</h3>
-          <p className="mt-3 text-sm leading-6 text-[var(--muted)]">需要先为当前项目创建并激活 daily CDS-S 版本后，患者才能在此提交自评。</p>
-        </section>
-      )}
-
-      <section className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
-        <article className="surface-card rounded-[32px] p-8">
-          <div className="flex items-end justify-between gap-4">
-            <div>
-              <h3 className="text-2xl font-semibold text-[var(--ink)]">最近 7 天趋势</h3>
-              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">趋势直接读取 Prisma 中最近 7 条 daily CDS-S 响应，按 0-100 平均分回看变化。</p>
-            </div>
-            <p className="text-sm font-semibold text-[var(--accent-warm)]">
-              {data.trendValues.length > 1 ? `最近 ${data.trendValues.length} 条记录已纳入` : "等待更多记录形成趋势"}
-            </p>
-          </div>
-          <div className="mt-8 rounded-[24px] border border-[var(--line)] bg-white/70 p-5">
-            {data.trendValues.length > 0 ? <Sparkline values={data.trendValues} /> : <p className="text-sm text-[var(--muted)]">还没有可展示的趋势数据。</p>}
-          </div>
-        </article>
-
-        <article className="surface-card rounded-[32px] p-8">
-          <div className="flex items-end justify-between gap-4">
-            <div>
-              <h3 className="text-2xl font-semibold text-[var(--ink)]">治疗记录提交</h3>
-              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">这里提交的内容会直接进入医生审核队列，并保留 revision 与审计事件。</p>
-            </div>
-            <span className="rounded-full border border-[var(--line)] bg-white/70 px-4 py-2 text-sm text-[var(--muted)]">patient to clinician review</span>
-          </div>
-          {data.project ? (
-            <form action={submitTreatmentRecordAction} className="mt-6 space-y-4">
-              <input type="hidden" name="projectId" value={data.project.id} />
-              <div className="grid gap-4 md:grid-cols-2">
-                <input
-                  name="medicationName"
-                  placeholder="药物名称，例如盐酸舍曲林"
-                  className="rounded-[20px] border border-[var(--line)] bg-white px-4 py-4 text-sm outline-none placeholder:text-[var(--muted)]"
-                />
-                <input
-                  name="singleDose"
-                  placeholder="单次剂量，例如 50 mg"
-                  className="rounded-[20px] border border-[var(--line)] bg-white px-4 py-4 text-sm outline-none placeholder:text-[var(--muted)]"
-                />
+        <>
+          <section className="surface-card rounded-[32px] p-6 md:p-10">
+            <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
+              <div className="space-y-3">
+                <span className="eyebrow">
+                  {data.subjectCode ? `受试者 ${data.subjectCode}` : "已入组"} · {data.activeProject.title}
+                </span>
+                <h2 className="display-heading text-3xl font-semibold text-[var(--ink)] md:text-5xl">
+                  {data.submittedToday
+                    ? "今日 CDS-S 已完成打卡"
+                    : data.latestResponse
+                      ? `最近一次记录于 ${formatShortDate(data.latestResponse.entryDate)}`
+                      : "欢迎开始首次记录"}
+                </h2>
+                <p className="max-w-2xl text-sm leading-7 text-[var(--muted)] md:text-base">
+                  {feedbackMode === PatientFeedbackMode.BLIND_HIDDEN
+                    ? "当前课题为低刺激盲态反馈模式，系统仅安全记录您的作答，不展示实时分值与波动曲线。"
+                    : feedbackMode === PatientFeedbackMode.COMPLETION_ONLY
+                      ? "当前课题仅反馈打卡完成状态，避免过度关注分值波动引发焦虑。"
+                      : "完成全部题目后将自动同步趋势图；如有需要也可记录发作诱因与用药变化。"}
+                </p>
               </div>
-              <input
-                name="instructions"
-                placeholder="用法说明，例如 qd after breakfast"
-                className="w-full rounded-[20px] border border-[var(--line)] bg-white px-4 py-4 text-sm outline-none placeholder:text-[var(--muted)]"
-              />
-              <textarea
-                name="adverseEffects"
-                rows={3}
-                placeholder="不良反应，可用换行或顿号分隔"
-                className="w-full rounded-[20px] border border-[var(--line)] bg-white px-4 py-4 text-sm outline-none placeholder:text-[var(--muted)]"
-              />
-              <textarea
-                name="notes"
-                rows={3}
-                placeholder="补充说明，例如依从性、睡眠或新发体验"
-                className="w-full rounded-[20px] border border-[var(--line)] bg-white px-4 py-4 text-sm outline-none placeholder:text-[var(--muted)]"
-              />
-              <button type="submit" className="pill pill-primary w-full justify-center">
-                提交治疗记录
-              </button>
-            </form>
-          ) : (
-            <p className="mt-6 text-sm leading-6 text-[var(--muted)]">尚未绑定研究项目，暂时不能提交治疗记录。</p>
-          )}
-        </article>
-      </section>
 
-      <section className="surface-card rounded-[32px] p-8">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div>
-            <h3 className="text-2xl font-semibold text-[var(--ink)]">最近记录</h3>
-            <p className="mt-2 text-sm leading-6 text-[var(--muted)]">现在展示的都是 Prisma 中的版本化 daily CDS-S 响应。</p>
-          </div>
-          <span className="text-sm text-[var(--muted)]">response history / audit ready</span>
-        </div>
-        <div className="mt-6 grid gap-4">
-          {data.history.length > 0 ? (
-            data.history.map((entry) => (
-              <div key={entry.id} className="grid gap-4 rounded-[24px] border border-[var(--line)] bg-white/70 px-5 py-5 md:grid-cols-[180px_120px_minmax(0,1fr)] md:items-center">
-                <p className="text-sm font-semibold text-[var(--ink)]">{formatRecordDate(entry.entryDate)}</p>
-                <p className="display-heading text-3xl font-semibold text-[var(--accent-ink)]">{entry.totalScore?.toFixed(1) ?? "--"}</p>
-                <p className="text-sm leading-6 text-[var(--muted)]">{entry.meta}</p>
-              </div>
-            ))
-          ) : (
-            <p className="text-sm leading-6 text-[var(--muted)]">还没有任何 daily CDS-S 历史记录。</p>
-          )}
-        </div>
-      </section>
-
-      <section className="grid gap-6 xl:grid-cols-[1fr_1fr]">
-        <article className="surface-card rounded-[32px] p-8">
-          <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-            <div>
-              <h3 className="text-2xl font-semibold text-[var(--ink)]">治疗记录历史</h3>
-              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">患者提交后会显示审核状态，医生确认或更正后这里会同步更新。</p>
+              {!hideScores ? (
+                <div className="rounded-[28px] border border-[var(--line)] bg-white/70 px-6 py-5 text-right">
+                  <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">latest average score</p>
+                  <p className="display-heading mt-2 text-5xl font-semibold text-[var(--ink)]">
+                    {data.latestResponse?.totalScore?.toFixed(1) ?? "--"}
+                  </p>
+                  <p className="mt-2 text-xs text-[var(--muted)]">
+                    {data.latestResponse?.meta ?? "等待首次提交"}
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-[28px] border border-[var(--line)] bg-white/70 px-6 py-5 text-right">
+                  <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">today status</p>
+                  <p className="display-heading mt-2 text-3xl font-semibold text-[var(--accent-ink)]">
+                    {data.submittedToday ? "已完成" : "待打卡"}
+                  </p>
+                  <p className="mt-2 text-xs text-[var(--muted)]">已完成累计 {data.history.length} 条近期记录</p>
+                </div>
+              )}
             </div>
-            <span className="rounded-full border border-[var(--line)] bg-white/70 px-4 py-2 text-sm text-[var(--muted)]">real treatment records</span>
-          </div>
-          <div className="mt-6 space-y-4">
-            {data.treatments.length > 0 ? (
-              data.treatments.map((record) => (
-                <div key={record.id} className="rounded-[24px] border border-[var(--line)] bg-white/70 px-5 py-5">
-                  <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                    <div>
-                      <p className="text-base font-semibold text-[var(--ink)]">{record.medicationName}</p>
-                      <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-                        {record.singleDose} · {record.instructions}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-[var(--accent-soft)] px-3 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-[var(--accent-ink)]">
-                      {getTreatmentStatusText(record.confirmationStatus)}
-                    </span>
-                  </div>
-                  <div className="mt-4 grid gap-3 text-sm leading-6 text-[var(--muted)]">
-                    <p>不良反应：{record.adverseEffectsText}</p>
-                    <p>备注：{record.notes || "无"}</p>
-                    <p>
-                      最近更新：{formatRecordDate(record.updatedAt)}
-                      {record.confirmedByName ? ` · ${record.confirmedByName}` : ""}
+          </section>
+
+          {data.dailyInstrumentVersionId ? (
+            <PatientDailyInstrumentForm
+              projectId={data.activeProject.id}
+              instrument={dailyInstrumentDefinition}
+              instrumentVersionId={data.dailyInstrumentVersionId}
+              previousAnswers={data.previousAnswers}
+              entryDateDefault={todayYmd}
+              minEntryDate={minEntryDate}
+              hideScorePreview={hideScores}
+              allowSingleFormalPerDay={data.activeProject.allowSingleFormalPerDay}
+            />
+          ) : (
+            <section className="surface-card rounded-[32px] p-8">
+              <h3 className="text-2xl font-semibold text-[var(--ink)]">每日量表尚未激活</h3>
+              <p className="mt-3 text-sm text-[var(--muted)]">请等待研究端为当前课题激活 daily CDS-S 版本。</p>
+            </section>
+          )}
+
+          <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+            {!hideScores ? (
+              <article className="surface-card rounded-[32px] p-6 md:p-8">
+                <div className="flex items-end justify-between gap-4">
+                  <div>
+                    <h3 className="text-2xl font-semibold text-[var(--ink)]">
+                      {feedbackMode === PatientFeedbackMode.TREND_30D ? "最近 30 条趋势" : "最近 7 条趋势"}
+                    </h3>
+                    <p className="mt-2 text-sm text-[var(--muted)]">
+                      按 0–100 平均分展示近期波动轨迹。
                     </p>
                   </div>
+                  <p className="text-xs font-semibold text-[var(--accent-warm)]">
+                    {data.trendValues.length} 条记录
+                  </p>
                 </div>
-              ))
+                <div className="mt-6 rounded-[24px] border border-[var(--line)] bg-white/70 p-5">
+                  {data.trendValues.length > 0 ? (
+                    <Sparkline values={data.trendValues} />
+                  ) : (
+                    <p className="text-sm text-[var(--muted)]">还没有可展示的趋势数据。</p>
+                  )}
+                </div>
+              </article>
             ) : (
-              <p className="text-sm leading-6 text-[var(--muted)]">还没有治疗记录。</p>
+              <article className="surface-card rounded-[32px] p-6 md:p-8">
+                <h3 className="text-2xl font-semibold text-[var(--ink)]">低刺激打卡提醒</h3>
+                <p className="mt-3 text-sm leading-7 text-[var(--muted)]">
+                  为了减少“过度自我监测”带来的焦虑循环，当前课题已隐藏分值曲线。您只需要在每天方便时如实记录一次即可，医生和研究团队会在后台为您跟踪变化。
+                </p>
+              </article>
             )}
-          </div>
-        </article>
 
-        <article className="surface-card rounded-[32px] p-8">
-          <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-            <div>
-              <h3 className="text-2xl font-semibold text-[var(--ink)]">其他自评量表</h3>
-              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">根据 scale 目录内容同步到 Prisma 的自评量表目录，便于后续逐步接成正式表单。</p>
+            <article className="surface-card rounded-[32px] p-6 md:p-8">
+              <h3 className="text-2xl font-semibold text-[var(--ink)]">治疗与干预记录</h3>
+              <p className="mt-2 text-sm text-[var(--muted)]">
+                支持药物、物理与心理治疗；提交后进入医生核对流程，严重不良事件 (SAE) 将自动触发高优先级提醒。
+              </p>
+              <PatientTreatmentForm projectId={data.activeProject.id} />
+            </article>
+          </section>
+
+          <section className="surface-card rounded-[32px] p-6 md:p-8">
+            <h3 className="text-2xl font-semibold text-[var(--ink)]">阶段性自评量表（CDS-29 / DES-II / SDS）</h3>
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              已按国际标准实现题项录入、反向计分（SDS 第 2/5/6/11/12/14/16/17/18/20 题）与因子分自动计算。
+            </p>
+            <div className="mt-6 space-y-4">
+              {data.availableSelfScales.length > 0 ? (
+                data.availableSelfScales.map((scale) => {
+                  const def = getInstrumentDefinitionByCode(scale.code);
+                  if (!def) return null;
+                  const lastLabel = scale.lastSubmission
+                    ? hideScores
+                      ? `上次已完成：${formatRecordDate(scale.lastSubmission.entryDate)}`
+                      : `上次完成：${formatRecordDate(scale.lastSubmission.entryDate)} · 总分 ${scale.lastSubmission.totalScore?.toFixed(1) ?? "--"}`
+                    : "尚未提交过";
+                  return (
+                    <PatientScaleForm
+                      key={scale.code}
+                      projectId={data.activeProject!.id}
+                      instrument={def}
+                      instrumentVersionId={scale.versionId}
+                      entryDateDefault={todayYmd}
+                      lastSubmissionLabel={lastLabel}
+                    />
+                  );
+                })
+              ) : (
+                <p className="text-sm text-[var(--muted)]">当前课题暂未启用阶段自评量表。</p>
+              )}
             </div>
-            <span className="rounded-full border border-[var(--line)] bg-white/70 px-4 py-2 text-sm text-[var(--muted)]">self-rated catalog</span>
-          </div>
-          <div className="mt-6 grid gap-4">
-            {data.selfRatedScaleLibrary.length > 0 ? (
-              data.selfRatedScaleLibrary.map((item) => (
-                <div key={item.code} className="rounded-[24px] border border-[var(--line)] bg-white/70 px-5 py-5">
-                  <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--accent-warm)]">{item.code}</p>
-                  <p className="mt-3 text-base font-semibold text-[var(--ink)]">{item.title}</p>
-                  <p className="mt-2 text-sm leading-6 text-[var(--muted)]">{item.summary}</p>
-                  <p className="mt-3 text-sm font-medium text-[var(--accent-ink)]">{item.cadence}</p>
-                  {item.preview ? <p className="mt-4 whitespace-pre-line text-sm leading-6 text-[var(--muted)]">{item.preview}</p> : null}
-                  {item.sourcePath ? <p className="mt-3 text-xs uppercase tracking-[0.16em] text-[var(--muted)]">{item.sourcePath}</p> : null}
-                </div>
-              ))
-            ) : (
-              <p className="text-sm leading-6 text-[var(--muted)]">还没有同步到当前项目的自评量表目录。</p>
-            )}
-          </div>
-        </article>
-      </section>
+          </section>
+
+          <section className="grid gap-6 xl:grid-cols-2">
+            <article className="surface-card rounded-[32px] p-6 md:p-8">
+              <h3 className="text-2xl font-semibold text-[var(--ink)]">近期打卡记录</h3>
+              <div className="mt-5 space-y-3">
+                {data.history.length > 0 ? (
+                  data.history.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="grid gap-2 rounded-[20px] border border-[var(--line)] bg-white/70 px-4 py-4 md:grid-cols-[120px_80px_minmax(0,1fr)] md:items-center"
+                    >
+                      <p className="text-sm font-semibold text-[var(--ink)]">{formatRecordDate(entry.entryDate)}</p>
+                      <p className="display-heading text-2xl font-semibold text-[var(--accent-ink)]">
+                        {hideScores ? "已记" : (entry.totalScore?.toFixed(1) ?? "--")}
+                      </p>
+                      <p className="text-xs leading-5 text-[var(--muted)]">
+                        {entry.meta}
+                        {entry.episodeDurationMinutes ? ` · 持续约 ${entry.episodeDurationMinutes} 分钟` : ""}
+                      </p>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-[var(--muted)]">还没有历史记录。</p>
+                )}
+              </div>
+            </article>
+
+            <article className="surface-card rounded-[32px] p-6 md:p-8">
+              <h3 className="text-2xl font-semibold text-[var(--ink)]">治疗记录历史</h3>
+              <div className="mt-5 space-y-3">
+                {data.treatments.length > 0 ? (
+                  data.treatments.map((record) => (
+                    <div key={record.id} className="rounded-[20px] border border-[var(--line)] bg-white/70 px-4 py-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-[var(--ink)]">
+                            [{getModalityLabel(record.modality)}] {record.medicationName}
+                          </p>
+                          <p className="mt-1 text-xs text-[var(--muted)]">
+                            {record.singleDose} · {record.instructions}
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent-ink)]">
+                          {getTreatmentStatusText(record.confirmationStatus)}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-xs text-[var(--muted)]">
+                        不良反应：{record.adverseEffectsText}（严重度：{record.adverseEventSeverity}）
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--muted)]">
+                        更新：{formatRecordDate(record.updatedAt)}
+                        {record.confirmedByName ? ` · 审核医生：${record.confirmedByName}` : ""}
+                      </p>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-[var(--muted)]">还没有治疗记录。</p>
+                )}
+              </div>
+            </article>
+          </section>
+        </>
+      )}
     </WorkspaceShell>
   );
 }

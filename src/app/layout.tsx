@@ -1,16 +1,5 @@
 import type { Metadata } from "next";
-import { Fraunces, Manrope } from "next/font/google";
 import "./globals.css";
-
-const sans = Manrope({
-  subsets: ["latin"],
-  variable: "--font-sans",
-});
-
-const display = Fraunces({
-  subsets: ["latin"],
-  variable: "--font-display",
-});
 
 export const metadata: Metadata = {
   title: "CDS DPDR | Symptom Management Platform",
@@ -25,9 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN">
-      <body className={`${sans.variable} ${display.variable}`}>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

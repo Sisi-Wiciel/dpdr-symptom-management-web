@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Songti SC", "STSong", "Noto Serif SC", Georgia, "Times New Roman", serif;
   --background: #f5efe7;
   --background-deep: #e5ddd1;
   --ink: #0f2029;
@@ -12,7 +14,7 @@
   --accent-soft: #d8f0eb;
   --accent-warm: #bf6f3f;
   --accent-ink: #083b39;
-  --shadow: 0 24px 80px rgba(15, 32, 41, 0.08);
+  --shadow: 0 12px 32px rgba(15, 32, 41, 0.06);
 }
 
 * {
@@ -45,9 +47,8 @@ a {
 
 .surface-card {
   border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(255, 251, 245, 0.92));
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(255, 252, 247, 0.96));
   box-shadow: var(--shadow);
-  backdrop-filter: blur(16px);
 }
 
 .surface-card-strong {
