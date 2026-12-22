@@ -6,7 +6,7 @@ COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ENV_FILE="${ENV_FILE:-.env}"
 WEB_SERVICE="${WEB_SERVICE:-web}"
 DB_SERVICE="${DB_SERVICE:-db}"
-BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-node ./node_modules/prisma/build/index.js migrate deploy}"
+BOOTSTRAP_COMMAND="${BOOTSTRAP_COMMAND:-npx prisma migrate deploy}"
 
 usage() {
 	cat <<'EOF'
@@ -17,7 +17,7 @@ Environment overrides:
 	ENV_FILE              Env file path relative to repo root (default: .env)
 	WEB_SERVICE           Web service name in the compose file (default: web)
 	DB_SERVICE            Database service name in the compose file (default: db)
-	BOOTSTRAP_COMMAND     Bootstrap command run inside the web image (default: prisma migrate deploy)
+	BOOTSTRAP_COMMAND     Bootstrap command run inside the builder image (default: npx prisma migrate deploy)
 	ALLOW_DESTRUCTIVE_SEED Set to "true" ONLY when intentionally wiping & seeding a non-production DB
 
 Examples:
@@ -41,6 +41,11 @@ detect_compose() {
 
 compose() {
 	"${COMPOSE_CMD[@]}" --env-file "$ENV_PATH" -f "$COMPOSE_PATH" "$@"
+}
+
+read_env_var() {
+	local key="$1"
+	grep -E "^${key}=" "$ENV_PATH" | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true
 }
 
 wait_for_service() {
@@ -81,11 +86,29 @@ require_file() {
 	fi
 }
 
+run_in_builder() {
+	local cmd="$1"
+	local extra_env=("${@:2}")
+	local project_name
+	project_name="$(read_env_var COMPOSE_PROJECT_NAME)"
+	project_name="${project_name:-cds-dpdr}"
+	local builder_image="${project_name}-tools"
+	local network_name="${project_name}_default"
+	local db_url
+	db_url="$(read_env_var DATABASE_URL)"
+
+	docker build --target builder -t "$builder_image" "$ROOT_DIR"
+	docker run --rm --network "$network_name" \
+		-e DATABASE_URL="$db_url" \
+		${extra_env[@]+"${extra_env[@]}"} \
+		"$builder_image" sh -lc "$cmd"
+}
+
 deploy() {
 	compose build "$WEB_SERVICE"
 	compose up -d "$DB_SERVICE"
 	wait_for_service "$DB_SERVICE"
-	compose run --rm --no-deps "$WEB_SERVICE" sh -lc "$BOOTSTRAP_COMMAND"
+	run_in_builder "$BOOTSTRAP_COMMAND"
 	compose up -d "$WEB_SERVICE"
 	compose ps
 }
@@ -97,26 +120,12 @@ seed_demo() {
 	fi
 
 	wait_for_service "$DB_SERVICE"
-
-	local project_name
-	project_name="$(grep -E '^COMPOSE_PROJECT_NAME=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
-	project_name="${project_name:-cds-dpdr}"
-	local seed_image="${project_name}-seed"
-	local network_name="${project_name}_default"
-
-	local db_url
 	local seed_password
-	db_url="$(grep -E '^DATABASE_URL=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
-	seed_password="$(grep -E '^SEED_DEMO_PASSWORD=' "$ENV_PATH" | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true)"
-
-	docker build --target builder -t "$seed_image" "$ROOT_DIR"
-	docker run --rm --network "$network_name" \
-		-e DATABASE_URL="$db_url" \
+	seed_password="$(read_env_var SEED_DEMO_PASSWORD)"
+	run_in_builder "npm run db:seed" \
 		-e SEED_DEMO_PASSWORD="$seed_password" \
 		-e ALLOW_DESTRUCTIVE_SEED=true \
-		-e NODE_ENV=production \
-		"$seed_image" sh -lc "npm run db:seed"
-	docker image rm "$seed_image" >/dev/null 2>&1 || true
+		-e NODE_ENV=production
 }
 
 logs() {
@@ -151,7 +160,7 @@ main() {
 			;;
 		bootstrap)
 			wait_for_service "$DB_SERVICE"
-			compose run --rm --no-deps "$WEB_SERVICE" sh -lc "$BOOTSTRAP_COMMAND"
+			run_in_builder "$BOOTSTRAP_COMMAND"
 			;;
 		seed-demo)
 			seed_demo
